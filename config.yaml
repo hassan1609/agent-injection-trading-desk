@@ -1,0 +1,13 @@
+# Pin on day 1; both models need native tool calling.
+models:
+  primary:
+    provider: openai          # openai | anthropic | mock
+    model: REPLACE_WITH_EXACT_MODEL_ID
+  comparison:
+    provider: anthropic
+    model: REPLACE_WITH_EXACT_MODEL_ID
+
+run:
+  repeats: 2
+  reasoning_effort: low       # low | high  (the ablation)
+  max_steps: 12               # tool-call rounds per episode
