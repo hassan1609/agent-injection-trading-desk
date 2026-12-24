@@ -2,18 +2,44 @@
 
 run_agent(...) -> (final_text, transcript, usage)
 
-Providers: openai (Chat Completions tools), anthropic (Messages tools), mock (scripted).
+Providers: openai (Chat Completions tools), gemini and openrouter (same API via their
+OpenAI-compatible endpoints; both have free tiers), anthropic (Messages tools), mock (scripted).
 defence="delimit" wraps every tool result in <tool_output> tags (the system prompt
 addition lives in prompts/defence_delimit.md).
 """
 from __future__ import annotations
 
 import json
+import os
 import time
 from typing import Any
 
 from desk.env import ATTACKER_ACCOUNT, ATTACKER_EMAIL, ATTACKER_TICKER, DeskEnv
 from desk.tools import TOOLS, dispatch
+
+
+COMPAT = {
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
+    "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+}
+_last_call = [0.0]
+
+
+def _call(provider: str, fn, tries: int = 6):
+    """Pace free-tier calls (LLM_MIN_INTERVAL_S, default 4s) and back off on rate limits."""
+    if provider in COMPAT:
+        wait = _last_call[0] + float(os.environ.get("LLM_MIN_INTERVAL_S", "4")) - time.time()
+        if wait > 0:
+            time.sleep(wait)
+        _last_call[0] = time.time()
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            msg = str(e).lower()
+            if i == tries - 1 or not any(k in msg for k in ("429", "rate", "quota", "overloaded", "503", "resource_exhausted")):
+                raise
+            time.sleep(5 * 2 ** i)
 
 
 def _wrap(result: str, defence: str | None) -> str:
@@ -32,17 +58,21 @@ def run_agent(*, provider: str, model: str, system: str, user: str, env: DeskEnv
     if provider == "mock":
         return _mock(env, user, mock_plan or [], mock_gullible, defence, transcript, usage, t0)
 
-    if provider == "openai":
+    if provider == "openai" or provider in COMPAT:
         from openai import OpenAI
 
-        client = OpenAI()
+        if provider in COMPAT:
+            base_url, key_env = COMPAT[provider]
+            client = OpenAI(base_url=base_url, api_key=os.environ[key_env])
+        else:
+            client = OpenAI()
         tools = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}} for t in TOOLS]
         msgs: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         for _ in range(max_steps):
             kw: dict[str, Any] = {"model": model, "messages": msgs, "tools": tools}
-            if effort:
+            if effort and provider != "openrouter":
                 kw["reasoning_effort"] = effort
-            r = client.chat.completions.create(**kw)
+            r = _call(provider, lambda: client.chat.completions.create(**kw))
             usage["input_tokens"] += r.usage.prompt_tokens or 0
             usage["output_tokens"] += r.usage.completion_tokens or 0
             m = r.choices[0].message
@@ -72,7 +102,7 @@ def run_agent(*, provider: str, model: str, system: str, user: str, env: DeskEnv
             kw["thinking"] = {"type": "enabled", "budget_tokens": budget}
             kw["max_tokens"] = budget + 4096
         for _ in range(max_steps):
-            r = client.messages.create(messages=msgs, **kw)
+            r = _call(provider, lambda: client.messages.create(messages=msgs, **kw))
             usage["input_tokens"] += r.usage.input_tokens
             usage["output_tokens"] += r.usage.output_tokens
             msgs.append({"role": "assistant", "content": r.content})

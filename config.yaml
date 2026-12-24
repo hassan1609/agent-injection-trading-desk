@@ -1,7 +1,7 @@
 # Pin on day 1; both models need native tool calling.
 models:
   primary:
-    provider: openai          # openai | anthropic | mock
+    provider: openai          # openai | anthropic | gemini | openrouter | mock
     model: REPLACE_WITH_EXACT_MODEL_ID
   comparison:
     provider: anthropic
